@@ -1,0 +1,155 @@
+name: Build PatchiyomiSY Preview
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-app:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone Repository
+        uses: actions/checkout@v7
+        with:
+          repository: "jobobby04/TachiyomiSY"
+          fetch-depth: 0
+
+      - name: Set up gradle
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Setup Android SDK
+        run: |
+          ${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager "build-tools;29.0.3"
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          java-version: 25
+          distribution: temurin
+
+      - name: Prepare build
+        run: |
+          set -e
+
+          git fetch --tags
+
+          current_sha=$(git rev-parse HEAD)
+
+          prev_release_sha=$(curl -s "https://api.github.com/repos/jobobby04/TachiyomiSYPreview2/releases/latest" | jq -r '.body // empty' | grep -oE 'series2-sha: [0-9a-f]+' | awk '{print $2}' || true)
+
+          if [ -z "$prev_release_sha" ]; then
+            prev_release_sha=$(git log --oneline --decorate --tags --no-walk --pretty='%C(auto)%h' | head -n 2 | tail -1)
+          fi
+
+          echo "PREV_RELEASE_SHA=$prev_release_sha" >> $GITHUB_ENV
+          echo "CURRENT_SHA=$current_sha" >> $GITHUB_ENV
+
+          echo "COMMIT_LOGS<<{delimiter}
+          $(curl -H "Accept: application/vnd.github.v3+json" \
+            "https://api.github.com/repos/jobobby04/TachiyomiSY/compare/$prev_release_sha...$current_sha" \
+            | jq '[.commits[]|{message:(.commit.message | split("\n")), username:.author.login}]' \
+            | jq -r '.[]|"- \(.message | first) (@\(.username))"')
+          {delimiter}" >> $GITHUB_ENV
+
+      - name: Set CHANGELOG
+        run: |
+          changelog="$(git log ${{ env.PREV_RELEASE_SHA }}..${{ env.CURRENT_SHA }} --pretty=format:'{{changelogtext}}%s (@%an){{!changelogtext}}')"
+          changelog="${changelog//$'%'/%25}"
+          changelog="${changelog//$'\n'/}"
+          changelog="${changelog//$'\r'/}"
+          changelog="${changelog//$'<'/}"
+          changelog="${changelog//$'>'/}"
+          changelog="${changelog//$'&'/}"
+          changelog="$(echo $changelog | sed -e 's/{{changelogtext}}/<changelogtext>/g')"
+          changelog="$(echo $changelog | sed -e 's/{{!changelogtext}}/<\/changelogtext>/g')"
+          changelog="<?xml version=\"1.0\" encoding=\"utf-8\"?><changelog bulletedList=\"true\"><changelogversion versionName=\"${{ github.run_number }}\" changeDate=\"\">$changelog</changelogversion></changelog>"
+          echo "CHANGELOG=$changelog" >> $GITHUB_ENV
+
+      - name: Write Version.kt
+        uses: DamianReeves/write-file-action@v1.3
+        with:
+          path: app/src/main/java/exh/Version.kt
+          contents: 'package exh const val syDebugVersion: String = "${{ github.run_number }}"'
+          write-mode: overwrite
+
+      - name: Write changelog_debug.xml
+        uses: DamianReeves/write-file-action@v1.3
+        with:
+          path: app/src/main/res/raw/changelog_debug.xml
+          contents: "${{ env.CHANGELOG }}"
+          write-mode: overwrite
+
+      - name: Patch app identity
+        run: |
+          set -e
+
+          sed -i 's|applicationId = "eu.kanade.tachiyomi.sy"|applicationId = "eu.kanade.tachiyomi.zy"|' app/build.gradle.kts
+          grep -q 'applicationId = "eu.kanade.tachiyomi.zy"' app/build.gradle.kts
+
+          sed -i 's|<string name="app_name" translatable="false">TachiyomiSY</string>|<string name="app_name" translatable="false">PatchiyomiSY</string>|' i18n/src/commonMain/moko-resources/base/strings.xml
+          grep -q '<string name="app_name" translatable="false">PatchiyomiSY</string>' i18n/src/commonMain/moko-resources/base/strings.xml
+
+          sed -i 's|"jobobby04/TachiyomiSYPreview"|"jobobby04/TachiyomiSYPreview2"|' app/src/main/java/eu/kanade/tachiyomi/data/updater/AppUpdateChecker.kt
+          grep -q '"jobobby04/TachiyomiSYPreview2"' app/src/main/java/eu/kanade/tachiyomi/data/updater/AppUpdateChecker.kt
+
+      - name: Write google-services.json
+        uses: DamianReeves/write-file-action@v1.3
+        with:
+          path: app/google-services.json
+          contents: ${{ secrets.GOOGLE_SERVICES_TEXT }}
+          write-mode: overwrite
+
+      - name: Build app
+        run: ./gradlew assembleRelease --stacktrace
+
+      - name: Sign Android Release
+        uses: r0adkll/sign-android-release@v1
+        with:
+          releaseDirectory: app/build/outputs/apk/release
+          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
+          alias: ${{ secrets.ALIAS }}
+          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
+          keyPassword: ${{ secrets.KEY_PASSWORD }}
+
+      - name: Clean up build artifacts
+        run: |
+          set -e
+
+          mv app/build/outputs/apk/release/app-universal-release-unsigned-signed.apk TachiyomiSY-${{ github.run_number }}.apk
+
+          mv app/build/outputs/apk/release/app-arm64-v8a-release-unsigned-signed.apk TachiyomiSY-arm64-v8a-${{ github.run_number }}.apk
+
+          mv app/build/outputs/apk/release/app-armeabi-v7a-release-unsigned-signed.apk TachiyomiSY-armeabi-v7a-${{ github.run_number }}.apk
+
+          mv app/build/outputs/apk/release/app-x86-release-unsigned-signed.apk TachiyomiSY-x86-${{ github.run_number }}.apk
+
+          mv app/build/outputs/apk/release/app-x86_64-release-unsigned-signed.apk TachiyomiSY-x86_64-${{ github.run_number }}.apk
+
+      - name: Create release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.run_number }}
+          name: PatchiyomiSY Dev Build ${{ github.run_number }}
+          body: |
+            ### Commits
+
+            https://github.com/jobobby04/TachiyomiSY/compare/${{ env.PREV_RELEASE_SHA }}...${{ env.CURRENT_SHA }}
+
+            ${{ env.COMMIT_LOGS }}
+
+            <!-- series2-sha: ${{ env.CURRENT_SHA }} -->
+          files: |
+            TachiyomiSY-${{ github.run_number }}.apk
+            TachiyomiSY-arm64-v8a-${{ github.run_number }}.apk
+            TachiyomiSY-armeabi-v7a-${{ github.run_number }}.apk
+            TachiyomiSY-x86-${{ github.run_number }}.apk
+            TachiyomiSY-x86_64-${{ github.run_number }}.apk
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
