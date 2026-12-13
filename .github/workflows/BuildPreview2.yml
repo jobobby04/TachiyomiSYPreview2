@@ -2,7 +2,7 @@ name: Build PatchiyomiSY Preview
 
 on:
   schedule:
-    - cron: '0 6 * * *'
+    - cron: '0 6 * * 0'
   workflow_dispatch:
 
 concurrency:
@@ -19,19 +19,6 @@ jobs:
           repository: "jobobby04/TachiyomiSY"
           fetch-depth: 0
 
-      - name: Set up gradle
-        uses: gradle/actions/setup-gradle@v5
-
-      - name: Setup Android SDK
-        run: |
-          ${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager "build-tools;29.0.3"
-
-      - name: Set up JDK
-        uses: actions/setup-java@v6
-        with:
-          java-version: 25
-          distribution: temurin
-
       - name: Prepare build
         run: |
           set -e
@@ -46,6 +33,12 @@ jobs:
             prev_release_sha=$(git log --oneline --decorate --tags --no-walk --pretty='%C(auto)%h' | head -n 2 | tail -1)
           fi
 
+          # Manual runs are deliberate; only scheduled runs skip when nothing changed
+          if [ "$prev_release_sha" = "$current_sha" ] && [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
+            echo "No new commits since the last PatchiyomiSY build - skipping."
+            echo "SKIP=true" >> $GITHUB_ENV
+          fi
+
           echo "PREV_RELEASE_SHA=$prev_release_sha" >> $GITHUB_ENV
           echo "CURRENT_SHA=$current_sha" >> $GITHUB_ENV
 
@@ -56,7 +49,24 @@ jobs:
             | jq -r '.[]|"- \(.message | first) (@\(.username))"')
           {delimiter}" >> $GITHUB_ENV
 
+      - name: Set up gradle
+        if: env.SKIP != 'true'
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Setup Android SDK
+        if: env.SKIP != 'true'
+        run: |
+          ${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager "build-tools;29.0.3"
+
+      - name: Set up JDK
+        if: env.SKIP != 'true'
+        uses: actions/setup-java@v6
+        with:
+          java-version: 25
+          distribution: temurin
+
       - name: Set CHANGELOG
+        if: env.SKIP != 'true'
         run: |
           changelog="$(git log ${{ env.PREV_RELEASE_SHA }}..${{ env.CURRENT_SHA }} --pretty=format:'{{changelogtext}}%s (@%an){{!changelogtext}}')"
           changelog="${changelog//$'%'/%25}"
@@ -71,6 +81,7 @@ jobs:
           echo "CHANGELOG=$changelog" >> $GITHUB_ENV
 
       - name: Write Version.kt
+        if: env.SKIP != 'true'
         uses: DamianReeves/write-file-action@v1.3
         with:
           path: app/src/main/java/exh/Version.kt
@@ -78,6 +89,7 @@ jobs:
           write-mode: overwrite
 
       - name: Write changelog_debug.xml
+        if: env.SKIP != 'true'
         uses: DamianReeves/write-file-action@v1.3
         with:
           path: app/src/main/res/raw/changelog_debug.xml
@@ -85,6 +97,7 @@ jobs:
           write-mode: overwrite
 
       - name: Patch app identity
+        if: env.SKIP != 'true'
         run: |
           set -e
 
@@ -98,6 +111,7 @@ jobs:
           grep -q '"jobobby04/TachiyomiSYPreview2"' app/src/main/java/eu/kanade/tachiyomi/data/updater/AppUpdateChecker.kt
 
       - name: Write google-services.json
+        if: env.SKIP != 'true'
         uses: DamianReeves/write-file-action@v1.3
         with:
           path: app/google-services.json
@@ -105,9 +119,11 @@ jobs:
           write-mode: overwrite
 
       - name: Build app
+        if: env.SKIP != 'true'
         run: ./gradlew assembleRelease --stacktrace
 
       - name: Sign Android Release
+        if: env.SKIP != 'true'
         uses: r0adkll/sign-android-release@v1
         with:
           releaseDirectory: app/build/outputs/apk/release
@@ -117,6 +133,7 @@ jobs:
           keyPassword: ${{ secrets.KEY_PASSWORD }}
 
       - name: Clean up build artifacts
+        if: env.SKIP != 'true'
         run: |
           set -e
 
@@ -131,6 +148,7 @@ jobs:
           mv app/build/outputs/apk/release/app-x86_64-release-unsigned-signed.apk TachiyomiSY-x86_64-${{ github.run_number }}.apk
 
       - name: Create release
+        if: env.SKIP != 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.run_number }}
