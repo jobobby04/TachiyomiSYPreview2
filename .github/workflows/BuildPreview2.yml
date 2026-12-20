@@ -21,7 +21,7 @@ jobs:
 
       - name: Prepare build
         run: |
-          set -e
+          set -eo pipefail
 
           git fetch --tags
 
@@ -31,12 +31,15 @@ jobs:
           latest_tag=$(echo "$latest_json" | jq -r '.tag_name // empty')
 
           if [ -z "$latest_tag" ]; then
-            echo "Could not read the latest release from the GitHub API:"
-            echo "$latest_json"
-            exit 1
+            if ! echo "$latest_json" | jq -e '.message == "Not Found"' > /dev/null; then
+              echo "Could not read the latest release from the GitHub API:"
+              echo "$latest_json"
+              exit 1
+            fi
+            prev_release_sha=""
+          else
+            prev_release_sha=$(echo "$latest_json" | jq -r '.body // empty' | grep -oE 'series2-sha: [0-9a-f]+' | awk '{print $2}' || true)
           fi
-
-          prev_release_sha=$(echo "$latest_json" | jq -r '.body // empty' | grep -oE 'series2-sha: [0-9a-f]+' | awk '{print $2}' || true)
 
           if [ -z "$prev_release_sha" ]; then
             # No marker in the latest release: first build, or a build from before markers were introduced
@@ -54,11 +57,14 @@ jobs:
           echo "PREV_RELEASE_SHA=$prev_release_sha" >> $GITHUB_ENV
           echo "CURRENT_SHA=$current_sha" >> $GITHUB_ENV
 
-          echo "COMMIT_LOGS<<{delimiter}
-          $(curl -s -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github.v3+json" \
-            "https://api.github.com/repos/jobobby04/TachiyomiSY/compare/$prev_release_sha...$current_sha" \
-            | jq '[.commits[]|{message:(.commit.message | split("\n")), username:.author.login}]' \
+          compare_json=$(curl -sf -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github.v3+json" \
+            "https://api.github.com/repos/jobobby04/TachiyomiSY/compare/$prev_release_sha...$current_sha")
+
+          commit_logs=$(echo "$compare_json" | jq '[.commits[]|{message:(.commit.message | split("\n")), username:.author.login}]' \
             | jq -r '.[]|"- \(.message | first) (@\(.username))"')
+
+          echo "COMMIT_LOGS<<{delimiter}
+          $commit_logs
           {delimiter}" >> $GITHUB_ENV
 
       - name: Set up gradle
