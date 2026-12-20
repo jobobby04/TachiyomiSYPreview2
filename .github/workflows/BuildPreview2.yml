@@ -27,11 +27,23 @@ jobs:
 
           current_sha=$(git rev-parse HEAD)
 
-          prev_release_sha=$(curl -s "https://api.github.com/repos/jobobby04/TachiyomiSYPreview2/releases/latest" | jq -r '.body // empty' | grep -oE 'series2-sha: [0-9a-f]+' | awk '{print $2}' || true)
+          latest_json=$(curl -s -H "Authorization: Bearer ${{ github.token }}" "https://api.github.com/repos/jobobby04/TachiyomiSYPreview2/releases/latest")
+          latest_tag=$(echo "$latest_json" | jq -r '.tag_name // empty')
+
+          if [ -z "$latest_tag" ]; then
+            echo "Could not read the latest release from the GitHub API:"
+            echo "$latest_json"
+            exit 1
+          fi
+
+          prev_release_sha=$(echo "$latest_json" | jq -r '.body // empty' | grep -oE 'series2-sha: [0-9a-f]+' | awk '{print $2}' || true)
 
           if [ -z "$prev_release_sha" ]; then
+            # No marker in the latest release: first build, or a build from before markers were introduced
             prev_release_sha=$(git log --oneline --decorate --tags --no-walk --pretty='%C(auto)%h' | head -n 2 | tail -1)
           fi
+
+          echo "PREV_RELEASE_SHA=$prev_release_sha CURRENT_SHA=$current_sha"
 
           # Manual runs are deliberate; only scheduled runs skip when nothing changed
           if [ "$prev_release_sha" = "$current_sha" ] && [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
@@ -43,7 +55,7 @@ jobs:
           echo "CURRENT_SHA=$current_sha" >> $GITHUB_ENV
 
           echo "COMMIT_LOGS<<{delimiter}
-          $(curl -H "Accept: application/vnd.github.v3+json" \
+          $(curl -s -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github.v3+json" \
             "https://api.github.com/repos/jobobby04/TachiyomiSY/compare/$prev_release_sha...$current_sha" \
             | jq '[.commits[]|{message:(.commit.message | split("\n")), username:.author.login}]' \
             | jq -r '.[]|"- \(.message | first) (@\(.username))"')
